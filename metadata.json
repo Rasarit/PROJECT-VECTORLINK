@@ -1,0 +1,7 @@
+{
+  "name": "VectorLink 1.0",
+  "description": "A minimal, high-contrast bike navigation controller for ESP32 external displays. Features BLE connectivity, notification relaying, and hardware settings.",
+  "requestFramePermissions": [
+    "bluetooth"
+  ]
+}
