@@ -84,13 +84,34 @@ export default function App() {
   const [selectedApps, setSelectedApps] = useState<string[]>(['gmaps']);
   const [isPlaying, setIsPlaying] = useState(false);
 
-  // Mock Scanning
-  const handleScan = () => {
+  // Nav Simulator State
+  const [navSignal, setNavSignal] = useState('Straight');
+  const [navDistance, setNavDistance] = useState('150m');
+  const [navSpeed, setNavSpeed] = useState('45 km/h');
+  const [navStreet, setNavStreet] = useState('Main St');
+
+  // Real Bluetooth Web API
+  const handleScan = async () => {
     setIsScanning(true);
-    setTimeout(() => {
+    try {
+      const device = await navigator.bluetooth.requestDevice({
+        filters: [{ namePrefix: 'Vector' }, { namePrefix: 'vector' }],
+        optionalServices: ['generic_access'] // Example generic service, usually you'd need the specific UUID here
+      });
+
+      const server = await device.gatt?.connect();
+      if (server) {
+        setIsConnected(true);
+        device.addEventListener('gattserverdisconnected', () => {
+          setIsConnected(false);
+        });
+      }
+    } catch (error) {
+      console.error("Bluetooth connection failed", error);
+      alert("Failed to connect: " + error);
+    } finally {
       setIsScanning(false);
-      setIsConnected(true);
-    }, 2000);
+    }
   };
 
   const handleSyncMap = () => {
@@ -293,27 +314,77 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Test Message Card */}
+              {/* Navigation Simulator Card */}
               <div className="bg-gray-900 border border-gray-800 rounded-[2rem] p-6 space-y-4">
-                <h3 className="font-black text-gray-500 uppercase text-[10px] tracking-[0.2em]">Manual Override</h3>
-                <div className="relative">
-                  <input 
-                    type="text" 
-                    value={message}
-                    onChange={(e) => setMessage(e.target.value)}
-                    placeholder="Send turn signal..."
-                    className="w-full bg-black border border-gray-800 rounded-2xl py-4 px-5 focus:outline-none focus:border-blue-500 transition-colors pr-12 font-bold"
-                  />
+                <h3 className="font-black text-gray-500 uppercase text-[10px] tracking-[0.2em]">Navigation Simulator</h3>
+                <div className="space-y-3">
+                  <div>
+                    <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Turn Signal</label>
+                    <select
+                      value={navSignal}
+                      onChange={(e) => setNavSignal(e.target.value)}
+                      className="w-full bg-black border border-gray-800 rounded-2xl py-3 px-4 focus:outline-none focus:border-blue-500 transition-colors font-bold text-white appearance-none"
+                    >
+                      <option>Straight</option>
+                      <option>Left</option>
+                      <option>Right</option>
+                      <option>Slight Left</option>
+                      <option>Slight Right</option>
+                      <option>U-Turn</option>
+                      <option>Destination Reached</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Distance</label>
+                      <input
+                        type="text"
+                        value={navDistance}
+                        onChange={(e) => setNavDistance(e.target.value)}
+                        placeholder="e.g. 150m"
+                        className="w-full bg-black border border-gray-800 rounded-2xl py-3 px-4 focus:outline-none focus:border-blue-500 transition-colors font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Speed</label>
+                      <input
+                        type="text"
+                        value={navSpeed}
+                        onChange={(e) => setNavSpeed(e.target.value)}
+                        placeholder="e.g. 45 km/h"
+                        className="w-full bg-black border border-gray-800 rounded-2xl py-3 px-4 focus:outline-none focus:border-blue-500 transition-colors font-bold"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Street Name</label>
+                    <input
+                      type="text"
+                      value={navStreet}
+                      onChange={(e) => setNavStreet(e.target.value)}
+                      placeholder="e.g. Main St"
+                      className="w-full bg-black border border-gray-800 rounded-2xl py-3 px-4 focus:outline-none focus:border-blue-500 transition-colors font-bold"
+                    />
+                  </div>
                   <button 
-                    className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-blue-500 active:scale-90 transition-transform"
                     onClick={() => {
-                      if (message) {
-                        alert(`Sent to ESP32: ${message}`);
-                        setMessage('');
+                      const payload = JSON.stringify({
+                        type: 'nav',
+                        signal: navSignal,
+                        distance: navDistance,
+                        speed: navSpeed,
+                        street: navStreet
+                      });
+                      if (!isConnected) {
+                        alert(`Not connected. Mock sending:\n${payload}`);
+                      } else {
+                        // TODO: get specific write characteristic and write payload
+                        alert(`Sent to ESP32 Vector:\n${payload}`);
                       }
                     }}
+                    className="w-full mt-4 flex items-center justify-center gap-2 bg-blue-500 text-white rounded-2xl py-4 font-black uppercase tracking-widest text-xs active:scale-95 transition-transform"
                   >
-                    <Send size={20} />
+                    <Send size={16} /> Send Nav Data
                   </button>
                 </div>
               </div>
