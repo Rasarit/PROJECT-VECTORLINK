@@ -28,7 +28,13 @@ import {
   Eraser,
   PenTool,
   Brush,
-  Download
+  Download,
+  BatteryMedium,
+  Music,
+  Play,
+  Pause,
+  SkipForward,
+  SkipBack
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -76,6 +82,7 @@ export default function App() {
   const [isCelsius, setIsCelsius] = useState(true);
   const [isMetric, setIsMetric] = useState(true);
   const [selectedApps, setSelectedApps] = useState<string[]>(['gmaps']);
+  const [isPlaying, setIsPlaying] = useState(false);
 
   // Mock Scanning
   const handleScan = () => {
@@ -112,16 +119,22 @@ export default function App() {
       {/* Status Bar Area */}
       <div className="h-8 flex items-center justify-between px-6 pt-2 text-[10px] font-black text-gray-500 uppercase tracking-widest">
         <span>VectorLink 1.0</span>
-        <div className="flex items-center gap-2">
-          {isConnected ? (
-            <span className="text-emerald-500 flex items-center gap-1">
-              <Bluetooth size={10} /> Connected
-            </span>
-          ) : (
-            <span className="text-red-500 flex items-center gap-1">
-              <BluetoothOff size={10} /> Disconnected
-            </span>
-          )}
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-1 text-gray-400">
+            <BatteryMedium size={12} />
+            <span>85%</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {isConnected ? (
+              <span className="text-emerald-500 flex items-center gap-1">
+                <Bluetooth size={10} /> Connected
+              </span>
+            ) : (
+              <span className="text-red-500 flex items-center gap-1">
+                <BluetoothOff size={10} /> Disconnected
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -162,6 +175,39 @@ export default function App() {
                       {isScanning ? 'Scanning...' : 'Connect'}
                     </button>
                   )}
+                </div>
+              </div>
+
+              {/* Music Controller Card */}
+              <div className="bg-gray-900 border border-gray-800 rounded-[2rem] p-6 relative overflow-hidden">
+                <div className="absolute top-0 right-0 p-4 opacity-5 pointer-events-none">
+                  <Music size={120} />
+                </div>
+                <div className="relative z-10">
+                  <div className="flex items-center gap-3 mb-6">
+                    <div className="p-2 bg-pink-500/10 text-pink-500 rounded-xl">
+                      <Music size={20} />
+                    </div>
+                    <div>
+                      <h4 className="font-black tracking-tight text-sm">Now Playing</h4>
+                      <p className="text-xs text-gray-500 font-medium truncate w-48">Synthwave Boy - Cyber Drive</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-center gap-6">
+                    <button className="p-3 text-gray-400 hover:text-white active:scale-90 transition-all">
+                      <SkipBack size={24} fill="currentColor" />
+                    </button>
+                    <button
+                      onClick={() => setIsPlaying(!isPlaying)}
+                      className="p-4 bg-white text-black rounded-full active:scale-90 transition-all shadow-[0_0_20px_rgba(255,255,255,0.2)]"
+                    >
+                      {isPlaying ? <Pause size={28} fill="currentColor" /> : <Play size={28} fill="currentColor" className="ml-1" />}
+                    </button>
+                    <button className="p-3 text-gray-400 hover:text-white active:scale-90 transition-all">
+                      <SkipForward size={24} fill="currentColor" />
+                    </button>
+                  </div>
                 </div>
               </div>
 
