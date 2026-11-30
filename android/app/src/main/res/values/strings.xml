@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">VectorLink</string>
+    <string name="title_activity_main">VectorLink</string>
+    <string name="package_name">com.rasarit.vectorlink</string>
+    <string name="custom_url_scheme">com.rasarit.vectorlink</string>
+</resources>

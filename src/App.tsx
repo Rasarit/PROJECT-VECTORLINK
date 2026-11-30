@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useRef, useEffect } from 'react';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { 
   Bluetooth, 
   BluetoothOff, 
@@ -18,7 +19,6 @@ import {
   Clock, 
   Thermometer, 
   Ruler,
-  Send,
   Plus,
   AlertCircle,
   X,
@@ -31,22 +31,51 @@ import {
   Download
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { BleClient } from '@capacitor-community/bluetooth-le';
 
 // --- Types ---
 type Tab = 'home' | 'nav' | 'tools' | 'settings';
+type NavigationDirection = 'LEFT' | 'RIGHT' | 'STRAIGHT' | 'UTURN';
 
 interface AppSource {
   id: string;
   name: string;
   icon: string;
-  enabled: boolean;
+  packageNames: string[];
 }
 
+interface NavigationNotification {
+  packageName: string;
+  title?: string;
+  text?: string;
+  timestamp: number;
+}
+
+interface NavigationNotificationsPlugin {
+  hasAccess(): Promise<{ enabled: boolean }>;
+  openSettings(): Promise<void>;
+  setAllowedPackages(options: { packages: string[] }): Promise<void>;
+  addListener(
+    eventName: 'navigationNotification',
+    listenerFunc: (notification: NavigationNotification) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
+interface ParsedNavigationInstruction {
+  direction: NavigationDirection;
+  distanceMeters: string;
+  eta: string;
+}
+
+const NavigationNotifications = registerPlugin<NavigationNotificationsPlugin>('NavigationNotifications');
+const VECTOR_SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
+const VECTOR_NAV_CHARACTERISTIC_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
+
 const APP_SOURCES: AppSource[] = [
-  { id: 'gmaps', name: 'Google Maps', icon: '📍', enabled: true },
-  { id: 'mapple', name: 'Mapple', icon: '🗺️', enabled: false },
-  { id: 'osm', name: 'OpenStreetMap', icon: '🚲', enabled: false },
-  { id: 'waze', name: 'Waze', icon: '🚙', enabled: false },
+  { id: 'gmaps', name: 'Google Maps', icon: '📍', packageNames: ['com.google.android.apps.maps'] },
+  { id: 'mappls', name: 'Mappls', icon: '🗺️', packageNames: ['com.mmi.maps'] },
+  { id: 'osmand', name: 'OsmAnd', icon: '🚲', packageNames: ['net.osmand', 'net.osmand.plus'] },
+  { id: 'waze', name: 'Waze', icon: '🚙', packageNames: ['com.waze'] },
 ];
 
 const EMOTES = [
@@ -62,43 +91,257 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<Tab>('home');
   const [isConnected, setIsConnected] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
-  const [message, setMessage] = useState('');
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [connectedDeviceName, setConnectedDeviceName] = useState<string | null>(null);
+  const [bluetoothError, setBluetoothError] = useState<string | null>(null);
+  const [notificationAccessEnabled, setNotificationAccessEnabled] = useState(false);
+  const [notificationAccessError, setNotificationAccessError] = useState<string | null>(null);
+  const [lastNavigationInstruction, setLastNavigationInstruction] = useState<string | null>(null);
+  const [relayStatus, setRelayStatus] = useState('Waiting for navigation notification');
+  const [relayError, setRelayError] = useState<string | null>(null);
+  const [mapFile, setMapFile] = useState<File | null>(null);
+  const [mapFileError, setMapFileError] = useState<string | null>(null);
+  const mapFileInputRef = useRef<HTMLInputElement>(null);
+  const scanTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bluetoothInitializedRef = useRef(false);
+  const connectionAttemptRef = useRef(false);
+  const connectedDeviceIdRef = useRef<string | null>(null);
   
   // Modals
   const [showDraw, setShowDraw] = useState(false);
   const [showEmotes, setShowEmotes] = useState(false);
   const [showImageUpload, setShowImageUpload] = useState(false);
-  const [isSyncingMap, setIsSyncingMap] = useState(false);
-  const [syncProgress, setSyncProgress] = useState(0);
 
   // Settings State
   const [is24h, setIs24h] = useState(true);
   const [isCelsius, setIsCelsius] = useState(true);
   const [isMetric, setIsMetric] = useState(true);
   const [selectedApps, setSelectedApps] = useState<string[]>(['gmaps']);
+  const selectedAppsRef = useRef(selectedApps);
+  selectedAppsRef.current = selectedApps;
 
-  // Mock Scanning
-  const handleScan = () => {
-    setIsScanning(true);
-    setTimeout(() => {
-      setIsScanning(false);
-      setIsConnected(true);
-    }, 2000);
+  const clearScanTimeout = () => {
+    if (scanTimeoutRef.current !== null) {
+      clearTimeout(scanTimeoutRef.current);
+      scanTimeoutRef.current = null;
+    }
   };
 
-  const handleSyncMap = () => {
-    setIsSyncingMap(true);
-    setSyncProgress(0);
-    const interval = setInterval(() => {
-      setSyncProgress(prev => {
-        if (prev >= 100) {
-          clearInterval(interval);
-          setTimeout(() => setIsSyncingMap(false), 1000);
-          return 100;
+  const handleNavigationNotification = async (notification: NavigationNotification) => {
+    const source = APP_SOURCES.find((app) => app.packageNames.includes(notification.packageName));
+    if (!source || !selectedAppsRef.current.includes(source.id)) return;
+
+    const instruction = parseNavigationInstruction(
+      `${notification.title ?? ''}\n${notification.text ?? ''}`,
+    );
+    if (!instruction) return;
+
+    setLastNavigationInstruction(`${source.name}: ${instruction.direction}`);
+    setRelayError(null);
+    if (instruction.direction === 'UTURN') {
+      setRelayError('The current ESP32 sketch does not draw U-turn arrows.');
+      return;
+    }
+
+    const deviceId = connectedDeviceIdRef.current;
+    if (!deviceId) {
+      setRelayStatus('Direction received; connect Vector to relay it.');
+      return;
+    }
+
+    const time = new Intl.DateTimeFormat(undefined, {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(notification.timestamp || Date.now()));
+    const payload = `NAV:${instruction.direction}|${instruction.distanceMeters}|${instruction.eta}|--|${time}`;
+    const bytes = new TextEncoder().encode(payload);
+    const value = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+    try {
+      const mtu = await BleClient.getMtu(deviceId);
+      if (bytes.byteLength > mtu - 3) {
+        throw new Error(
+          `Vector negotiated MTU ${mtu}. Add BLEDevice::setMTU(185) to the ESP32 sketch for this message.`,
+        );
+      }
+      await BleClient.write(deviceId, VECTOR_SERVICE_UUID, VECTOR_NAV_CHARACTERISTIC_UUID, value);
+      setRelayStatus(`Relayed from ${source.name} to Vector`);
+    } catch (error) {
+      setRelayError(`Could not relay direction: ${getErrorMessage(error)}`);
+      setRelayStatus('Direction received, but Vector did not accept it.');
+    }
+  };
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) {
+      setNotificationAccessError('Notification relay is available in the Android app.');
+      return;
+    }
+
+    let active = true;
+    let listener: PluginListenerHandle | null = null;
+
+    const refreshNotificationAccess = async () => {
+      try {
+        const result = await NavigationNotifications.hasAccess();
+        if (active) {
+          setNotificationAccessEnabled(result.enabled);
+          setNotificationAccessError(null);
         }
-        return prev + 5;
+      } catch (error) {
+        if (active) {
+          setNotificationAccessError(`Could not check notification access: ${getErrorMessage(error)}`);
+        }
+      }
+    };
+
+    const refreshWhenForeground = () => {
+      if (!document.hidden) void refreshNotificationAccess();
+    };
+
+    void refreshNotificationAccess();
+    void NavigationNotifications.addListener('navigationNotification', (notification) => {
+      if (active) void handleNavigationNotification(notification);
+    }).then((handle) => {
+      if (active) {
+        listener = handle;
+      } else {
+        void handle.remove().catch((error) => console.error('Could not remove notification listener.', error));
+      }
+    }).catch((error) => {
+      setNotificationAccessError(`Could not listen for navigation notifications: ${getErrorMessage(error)}`);
+    });
+
+    window.addEventListener('focus', refreshWhenForeground);
+    document.addEventListener('visibilitychange', refreshWhenForeground);
+
+    return () => {
+      active = false;
+      window.removeEventListener('focus', refreshWhenForeground);
+      document.removeEventListener('visibilitychange', refreshWhenForeground);
+      if (listener) {
+        void listener.remove().catch((error) => console.error('Could not remove notification listener.', error));
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    const packages = APP_SOURCES
+      .filter((app) => selectedApps.includes(app.id))
+      .flatMap((app) => app.packageNames);
+    void NavigationNotifications.setAllowedPackages({ packages }).catch((error) => {
+      setNotificationAccessError(`Could not update notification sources: ${getErrorMessage(error)}`);
+    });
+  }, [selectedApps]);
+
+  const handleConnect = async () => {
+    if (isScanning || isConnecting) return;
+
+    setBluetoothError(null);
+    setIsScanning(true);
+    connectionAttemptRef.current = false;
+
+    try {
+      if (!bluetoothInitializedRef.current) {
+        await BleClient.initialize({ androidNeverForLocation: true });
+        bluetoothInitializedRef.current = true;
+      }
+
+      if (!(await BleClient.isEnabled())) {
+        await BleClient.requestEnable();
+      }
+
+      await BleClient.requestLEScan({}, (result) => {
+        const deviceName = result.device.name?.trim();
+        if (
+          deviceName?.toLocaleLowerCase() !== 'vector' ||
+          connectionAttemptRef.current
+        ) {
+          return;
+        }
+
+        connectionAttemptRef.current = true;
+        clearScanTimeout();
+        setIsConnecting(true);
+
+        void (async () => {
+          try {
+            await BleClient.stopLEScan();
+            setIsScanning(false);
+            await BleClient.connect(result.device.deviceId, () => {
+              connectionAttemptRef.current = false;
+              connectedDeviceIdRef.current = null;
+              setIsConnected(false);
+              setConnectedDeviceName(null);
+              setBluetoothError('Vector disconnected.');
+            });
+            connectedDeviceIdRef.current = result.device.deviceId;
+            setConnectedDeviceName(deviceName);
+            setIsConnected(true);
+            setBluetoothError(null);
+          } catch (error) {
+            setIsConnected(false);
+            setConnectedDeviceName(null);
+            setBluetoothError(`Could not connect to Vector: ${getErrorMessage(error)}`);
+          } finally {
+            setIsScanning(false);
+            setIsConnecting(false);
+            connectionAttemptRef.current = false;
+          }
+        })();
       });
-    }, 100);
+
+      if (!connectionAttemptRef.current) {
+        scanTimeoutRef.current = setTimeout(() => {
+          void (async () => {
+            try {
+              await BleClient.stopLEScan();
+              setBluetoothError('No BLE device named “vector” was found.');
+            } catch (error) {
+              setBluetoothError(`Bluetooth scan failed: ${getErrorMessage(error)}`);
+            } finally {
+              setIsScanning(false);
+              scanTimeoutRef.current = null;
+            }
+          })();
+        }, 15000);
+      }
+    } catch (error) {
+      clearScanTimeout();
+      setIsScanning(false);
+      setIsConnecting(false);
+      setBluetoothError(`Bluetooth access failed: ${getErrorMessage(error)}`);
+    }
+  };
+
+  const handleMapFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0] ?? null;
+    event.currentTarget.value = '';
+    setMapFileError(null);
+
+    if (file && !file.name.toLocaleLowerCase().endsWith('.pmtiles')) {
+      setMapFile(null);
+      setMapFileError('Choose a PMTiles file (.pmtiles).');
+      return;
+    }
+
+    setMapFile(file);
+  };
+
+  const handleOpenNotificationSettings = async () => {
+    if (!Capacitor.isNativePlatform()) {
+      setNotificationAccessError('Open this screen in the Android app to grant notification access.');
+      return;
+    }
+
+    try {
+      await NavigationNotifications.openSettings();
+    } catch (error) {
+      setNotificationAccessError(`Could not open notification settings: ${getErrorMessage(error)}`);
+    }
   };
 
   const toggleApp = (id: string) => {
@@ -116,6 +359,10 @@ export default function App() {
           {isConnected ? (
             <span className="text-emerald-500 flex items-center gap-1">
               <Bluetooth size={10} /> Connected
+            </span>
+          ) : isScanning || isConnecting ? (
+            <span className="text-blue-400 flex items-center gap-1">
+              <Bluetooth size={10} /> {isConnecting ? 'Connecting' : 'Scanning'}
             </span>
           ) : (
             <span className="text-red-500 flex items-center gap-1">
@@ -149,52 +396,68 @@ export default function App() {
                       {isConnected ? <Bluetooth size={28} /> : <BluetoothOff size={28} />}
                     </div>
                     <div>
-                      <h3 className="font-black text-xl tracking-tight">{isConnected ? 'ESP32-VECTOR' : 'No Device'}</h3>
-                      <p className="text-sm text-gray-500 font-medium">{isConnected ? 'Signal: Strong' : 'Not connected'}</p>
+                      <h3 className="font-black text-xl tracking-tight">{isConnected ? connectedDeviceName : isConnecting ? 'Connecting to vector' : 'No Vector Device'}</h3>
+                      <p className="text-sm text-gray-500 font-medium">{isConnected ? 'Bluetooth LE connected' : isScanning ? 'Searching for vector' : 'Not connected'}</p>
                     </div>
                   </div>
                   {!isConnected && (
                     <button 
-                      onClick={handleScan}
-                      disabled={isScanning}
+                      onClick={handleConnect}
+                      disabled={isScanning || isConnecting}
                       className="bg-white text-black px-5 py-2.5 rounded-2xl font-black text-xs uppercase tracking-widest active:scale-95 transition-transform disabled:opacity-50"
                     >
-                      {isScanning ? 'Scanning...' : 'Connect'}
+                      {isConnecting ? 'Connecting...' : isScanning ? 'Scanning...' : 'Connect'}
                     </button>
                   )}
                 </div>
+                {bluetoothError && (
+                  <p role="alert" className="text-sm text-amber-400 font-medium">{bluetoothError}</p>
+                )}
               </div>
 
               {/* Action Cards */}
               <div className="grid grid-cols-1 gap-4">
-                <button 
-                  onClick={handleSyncMap}
-                  disabled={isSyncingMap}
-                  className="flex flex-col p-6 bg-gray-900 border border-gray-800 rounded-[2rem] active:bg-gray-800 transition-colors group relative overflow-hidden"
-                >
-                  <div className="flex items-center justify-between w-full">
-                    <div className="flex items-center gap-4">
-                      <div className="p-3 bg-blue-500/10 text-blue-500 rounded-2xl group-active:scale-90 transition-transform">
-                        <Wifi size={24} />
-                      </div>
-                      <div className="text-left">
-                        <h3 className="font-black tracking-tight">Sync Offline Map</h3>
-                        <p className="text-sm text-gray-500 font-medium">Upload India Map to ESP32</p>
-                      </div>
+                <div className="flex flex-col p-6 bg-gray-900 border border-gray-800 rounded-[2rem]">
+                  <div className="flex items-center gap-4">
+                    <div className="p-3 bg-blue-500/10 text-blue-500 rounded-2xl">
+                      <Wifi size={24} />
                     </div>
-                    <ChevronRight className="text-gray-700" />
+                    <div className="text-left">
+                      <h3 className="font-black tracking-tight">Sync Offline Map</h3>
+                      <p className="text-sm text-gray-500 font-medium">Choose a PMTiles map file</p>
+                    </div>
                   </div>
-                  
-                  {isSyncingMap && (
-                    <div className="mt-4 w-full h-1.5 bg-black rounded-full overflow-hidden">
-                      <motion.div 
-                        initial={{ width: 0 }}
-                        animate={{ width: `${syncProgress}%` }}
-                        className="h-full bg-blue-500"
-                      />
+
+                  <input
+                    ref={mapFileInputRef}
+                    type="file"
+                    accept=".pmtiles,application/vnd.pmtiles"
+                    className="hidden"
+                    onChange={handleMapFileChange}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => mapFileInputRef.current?.click()}
+                    className="mt-5 w-full rounded-2xl bg-white px-5 py-3 text-xs font-black uppercase tracking-widest text-black active:scale-95"
+                  >
+                    {mapFile ? 'Choose a different file' : 'Choose PMTiles file'}
+                  </button>
+
+                  {mapFile && (
+                    <div className="mt-4 rounded-2xl bg-black/60 p-4">
+                      <p className="break-all text-sm font-bold text-white">{mapFile.name}</p>
+                      <p className="mt-1 text-xs text-gray-500">{formatFileSize(mapFile.size)}</p>
                     </div>
                   )}
-                </button>
+                  {mapFileError && (
+                    <p role="alert" className="mt-3 text-sm text-amber-400">{mapFileError}</p>
+                  )}
+                  <p className="mt-4 text-xs leading-relaxed text-gray-500">
+                    {mapFile
+                      ? 'The file is selected. The current ESP32 sketch only accepts NAV messages; PMTiles transfer needs firmware support to write the map to the SD card.'
+                      : 'Select a .pmtiles file. The ESP32 firmware needs an SD-card map receiver before it can be transferred.'}
+                  </p>
+                </div>
 
                 <button className="flex items-center justify-between p-6 bg-gray-900 border border-gray-800 rounded-[2rem] active:bg-gray-800 transition-colors group">
                   <div className="flex items-center gap-4">
@@ -222,17 +485,38 @@ export default function App() {
             >
               <header className="mb-8">
                 <h1 className="text-4xl font-black tracking-tighter uppercase italic">Navigation</h1>
-                <p className="text-gray-500 mt-1 font-medium">Notification Relay Sources</p>
+                <p className="text-gray-500 mt-1 font-medium">Phone directions to the Vector display</p>
               </header>
 
-              {/* App Selection List */}
+              <div className="bg-gray-900 border border-gray-800 rounded-[2rem] p-6 space-y-4">
+                <div>
+                  <h3 className="font-black tracking-tight">
+                    {notificationAccessEnabled ? 'Notification access enabled' : 'Notification access required'}
+                  </h3>
+                  <p className="mt-2 text-sm leading-relaxed text-gray-500">
+                    Android requires access to read navigation notifications. VectorLink relays notifications only from the apps selected below.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleOpenNotificationSettings}
+                  className="w-full rounded-2xl bg-white px-5 py-3 text-xs font-black uppercase tracking-widest text-black active:scale-95"
+                >
+                  {notificationAccessEnabled ? 'Manage notification access' : 'Enable notification access'}
+                </button>
+                {notificationAccessError && (
+                  <p role="alert" className="text-sm text-amber-400">{notificationAccessError}</p>
+                )}
+              </div>
+
               <div className="space-y-3">
-                <h3 className="font-black text-gray-500 uppercase text-[10px] tracking-[0.2em] px-2">Select Map Sources</h3>
+                <h3 className="font-black text-gray-500 uppercase text-[10px] tracking-[0.2em] px-2">Relay from these navigation apps</h3>
                 <div className="bg-gray-900 border border-gray-800 rounded-[2rem] overflow-hidden">
                   {APP_SOURCES.map((app) => (
                     <button 
                       key={app.id}
                       onClick={() => toggleApp(app.id)}
+                      aria-pressed={selectedApps.includes(app.id)}
                       className="w-full flex items-center justify-between p-5 active:bg-gray-800 transition-colors border-b border-gray-800 last:border-0"
                     >
                       <div className="flex items-center gap-4">
@@ -245,31 +529,16 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+                <p className="px-2 text-xs leading-relaxed text-gray-600">
+                  Start navigation in a selected app. Directions are sent to Vector only while its BLE connection is active.
+                </p>
               </div>
 
-              {/* Test Message Card */}
-              <div className="bg-gray-900 border border-gray-800 rounded-[2rem] p-6 space-y-4">
-                <h3 className="font-black text-gray-500 uppercase text-[10px] tracking-[0.2em]">Manual Override</h3>
-                <div className="relative">
-                  <input 
-                    type="text" 
-                    value={message}
-                    onChange={(e) => setMessage(e.target.value)}
-                    placeholder="Send turn signal..."
-                    className="w-full bg-black border border-gray-800 rounded-2xl py-4 px-5 focus:outline-none focus:border-blue-500 transition-colors pr-12 font-bold"
-                  />
-                  <button 
-                    className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-blue-500 active:scale-90 transition-transform"
-                    onClick={() => {
-                      if (message) {
-                        alert(`Sent to ESP32: ${message}`);
-                        setMessage('');
-                      }
-                    }}
-                  >
-                    <Send size={20} />
-                  </button>
-                </div>
+              <div className="bg-gray-900 border border-gray-800 rounded-[2rem] p-6 space-y-2">
+                <h3 className="font-black text-gray-500 uppercase text-[10px] tracking-[0.2em]">Last relay</h3>
+                <p className="font-bold">{lastNavigationInstruction ?? 'No navigation direction received yet'}</p>
+                <p className="text-sm text-gray-500">{relayStatus}</p>
+                {relayError && <p role="alert" className="text-sm text-amber-400">{relayError}</p>}
               </div>
             </motion.div>
           )}
@@ -365,6 +634,58 @@ export default function App() {
 }
 
 // --- Components ---
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function parseNavigationInstruction(text: string): ParsedNavigationInstruction | null {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return null;
+
+  let direction: NavigationDirection | null = null;
+  if (/\b(?:u[\s-]?turn|turn around)\b/i.test(normalized)) {
+    direction = 'UTURN';
+  } else if (/\b(?:left|turn left|keep left|bear left)\b/i.test(normalized)) {
+    direction = 'LEFT';
+  } else if (/\b(?:right|turn right|keep right|bear right)\b/i.test(normalized)) {
+    direction = 'RIGHT';
+  } else if (/\b(?:straight|continue|proceed)\b/i.test(normalized)) {
+    direction = 'STRAIGHT';
+  }
+  if (!direction) return null;
+
+  const distanceMatch = /\b(\d+(?:[.,]\d+)?)\s*(km|kilometers?|kilometres?|mi|miles?|m|meters?|metres?|ft|feet)\b/i.exec(normalized);
+  let distanceMeters = '--';
+  if (distanceMatch) {
+    const value = Number(distanceMatch[1].replace(',', '.'));
+    const unit = distanceMatch[2].toLocaleLowerCase();
+    const multiplier = unit === 'km' || unit.startsWith('kilometer') || unit.startsWith('kilometre')
+      ? 1000
+      : unit === 'mi' || unit.startsWith('mile')
+        ? 1609.344
+        : unit === 'ft' || unit.startsWith('feet')
+          ? 0.3048
+          : 1;
+    distanceMeters = String(Math.round(value * multiplier));
+  }
+
+  const hourMinuteMatch = /\b(\d+)\s*(?:h|hr|hrs|hours?)(?:\s*(\d+)\s*(?:min|mins|minutes?))?\b/i.exec(normalized);
+  const minuteMatch = /\b(\d+)\s*(?:min|mins|minutes?)\b/i.exec(normalized);
+  const eta = hourMinuteMatch
+    ? `${hourMinuteMatch[1]}h${hourMinuteMatch[2] ? ` ${hourMinuteMatch[2]}m` : ''}`
+    : minuteMatch
+      ? `${minuteMatch[1]} min`
+      : '--';
+
+  return { direction, distanceMeters, eta };
+}
 
 function SettingToggle({ icon, label, options, active, onSelect }: { icon: any, label: string, options: string[], active: string, onSelect: (v: string) => void }) {
   return (
