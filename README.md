@@ -1,45 +1,59 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# VectorLink
 
-# Run and deploy your AI Studio app
+VectorLink is an Android companion app that relays navigation directions from
+phone notifications to an ESP32 display over Bluetooth Low Energy (BLE).
 
-This contains everything you need to run your app locally.
+## Download
 
-View your app in AI Studio: https://ai.studio/apps/b2c80511-d4a6-4bfe-8cf4-d9caf4c21ee7
+[Download the latest Android debug APK](https://github.com/Rasarit/PROJECT-VECTORLINK/releases/latest/download/VectorLink-debug.apk)
+or browse [all releases](https://github.com/Rasarit/PROJECT-VECTORLINK/releases).
 
-## Run Locally
+The APK is debug-signed for testing and is not a Play Store production build.
+Android may ask you to allow installation from the browser or file manager
+where you opened the APK.
 
-**Prerequisites:**  Node.js
+After installing:
 
+1. Open **Navigation** and grant VectorLink Android's **Notification access**.
+2. Select the navigation apps whose directions should be relayed.
+3. Connect to the BLE device advertising as `VECTOR`.
+4. Start navigation in a selected app.
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+Supported notification sources are Google Maps, Mappls, OsmAnd, and Waze.
 
-## Build an Android APK
+## Build from source
 
-**Prerequisites:** Node.js and Android Studio with the Android SDK installed.
+**Prerequisites:** Node.js, JDK 21, and Android Studio with the Android SDK.
 
-1. Install dependencies: `npm install`
-2. Build the web app: `npm run build`
-3. Sync the Android project: `npm run android:sync`
-4. Open it in Android Studio: `npm run android:open`
-5. In Android Studio, select **Build > Build Bundle(s) / APK(s) > Build APK(s)**.
+```sh
+npm install
+npm run build
+npm run android:sync
+npm run android:open
+```
 
-The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
-The app requests BLE access when connecting and only reports a connection after
-connecting to a device named `VECTOR` (case-insensitive). In **Navigation**,
-grant Android's Notification access and select the apps to relay. Supported
-sources are Google Maps, Mappls, OsmAnd, and Waze. Parsed left/right/straight
-directions are sent using `NAV:<direction>|<distance-m>|<ETA>|--|<time>` to the
-ESP32 service `4fafc201-1fb5-459e-8fcc-c5c9c331914b`, characteristic
+In Android Studio, select **Build > Build Bundle(s) / APK(s) > Build APK(s)**.
+The debug APK is written to
+`android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## ESP32 BLE protocol
+
+The app connects to a device named `VECTOR` and writes navigation messages to
+service `4fafc201-1fb5-459e-8fcc-c5c9c331914b`, characteristic
 `beb5483e-36e1-4688-b7f5-ea07361b26a8`.
 
-The app also accepts `.pmtiles` files in its picker, but the supplied ESP32
-sketch has no map-file receiver, SD-card map reader, or GPS rendering yet.
-Standalone offline navigation therefore still requires firmware support. For
-direction messages larger than the default BLE payload, configure the ESP32
+Messages use this format:
+
+```text
+NAV:<direction>|<distance-m>|<ETA>|--|<time>
+```
+
+The current app relays left, right, and straight directions. The supplied
+firmware does not render U-turns. For longer BLE writes, configure the ESP32
 sketch with `BLEDevice::setMTU(185)`.
+
+## Offline maps
+
+The app can select a `.pmtiles` file, but the current ESP32 sketch does not yet
+receive map files, read maps from the SD card, or render GPS position on a map.
+Standalone offline maps require corresponding ESP32 firmware support.
