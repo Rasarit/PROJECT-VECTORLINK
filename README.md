@@ -1,19 +1,24 @@
 # VectorLink
 
-VectorLink is an Android companion app that relays navigation directions from
-phone notifications to an ESP32 display over Bluetooth Low Energy (BLE).
+VectorLink is a motorcycle navigation project. Its Android companion app
+relays navigation directions from phone notifications to an ESP32 display over
+Bluetooth Low Energy (BLE).
 
 ## Project idea
 
-VectorLink is being built as a dedicated bicycle navigation display. While a
-phone is available, the Android app forwards directions from the rider's
-chosen navigation app to the handlebar-mounted ESP32 display, so the phone can
-stay stowed.
+Motorcycle handlebar mounts expose phones to engine and road vibration. On
+some phones, prolonged vibration can damage camera stabilization or autofocus
+hardware, and repairs can be expensive. VectorLink aims to let riders keep
+their phone stowed and show directions on a dedicated handlebar-mounted
+display instead. This avoids the need to mount the phone for navigation and
+reduces its exposure to that source of vibration; it is not a guarantee against
+all device damage.
 
 The longer-term goal is a standalone mode for when the phone is unavailable or
 its battery is depleted: store an offline map on the device's SD card and use
-a GPS module to show the bicycle's position on that map. The target hardware is
-an ESP32 with a 2.8-inch 320x240 TFT, microSD slot, and NEO-6M GPS module.
+a GPS module to show the motorcycle's position on that map. The target
+hardware is an ESP32 with a 2.8-inch 320x240 TFT, microSD slot, and NEO-6M GPS
+module.
 
 ## Current status
 
