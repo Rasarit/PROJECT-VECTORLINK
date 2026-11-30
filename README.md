@@ -5,7 +5,7 @@ phone notifications to an ESP32 display over Bluetooth Low Energy (BLE).
 
 ## Download
 
-[Download the latest Android debug APK](https://github.com/Rasarit/PROJECT-VECTORLINK/releases/latest/download/VectorLink-debug.apk)
+[Download the VectorLink v1.0.0 debug APK](https://github.com/Rasarit/PROJECT-VECTORLINK/releases/download/v1.0.0/app-debug.apk)
 or browse [all releases](https://github.com/Rasarit/PROJECT-VECTORLINK/releases).
 
 The APK is debug-signed for testing and is not a Play Store production build.
