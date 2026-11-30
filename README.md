@@ -41,7 +41,41 @@ After installing:
 3. Connect to the BLE device advertising as `VECTOR`.
 4. Start navigation in a selected app.
 
-Supported notification sources are Google Maps, Mappls, OsmAnd, and Waze.
+## Navigation notification relay
+
+VectorLink reads navigation guidance from Android notifications; it does not
+read the navigation app's screen or use a private app API. Android requires
+the rider to grant VectorLink **Notification access** in system settings.
+Notifications are filtered against the navigation sources selected in the app,
+so unrelated apps are ignored.
+
+Supported sources and Android package IDs:
+
+| Navigation app | Android package |
+| --- | --- |
+| Google Maps | `com.google.android.apps.maps` |
+| Waze | `com.waze` |
+| OsmAnd (OpenStreetMap-based) | `net.osmand`, `net.osmand.plus` |
+| Mappls | `com.mmi.maps` |
+
+OpenStreetMap is a map-data project, not one Android navigation app. The
+current OSM-based integration is OsmAnd; another OSM app is not automatically
+supported unless it posts usable turn instructions and is added to the app's
+package allowlist.
+
+When a selected app posts a notification, VectorLink reads its title, text,
+expanded text, and text lines on the phone. The parser looks for left, right,
+straight/continue, and U-turn instructions. It converts a recognized distance
+in kilometres, miles, metres, or feet to whole metres, extracts an ETA when
+one is present, and formats the notification time. Missing distance or ETA is
+sent as `--`; speed is currently always `--`.
+
+If VectorLink is connected to the BLE device named `VECTOR`, it sends the
+compact `NAV:` message described below. The ESP32 firmware currently displays
+left, right, and straight instructions; U-turns are detected but not sent
+because the supplied sketch cannot render them. Notification formats can vary
+between app versions, so actual directions should be verified on the rider's
+phone and ESP32.
 
 ## Build from source
 
